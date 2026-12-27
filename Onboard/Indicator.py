@@ -26,7 +26,8 @@ import subprocess
 
 from Onboard.Version import require_gi_versions
 require_gi_versions()
-from gi.repository import GObject, Gtk
+import cairo
+from gi.repository import Gdk, Gio, GLib, GObject, Gtk
 
 from Onboard.definitions import StatusIconProviderEnum, \
                                  StatusIconLeftClickActionEnum
@@ -196,6 +197,13 @@ class Indicator():
             backends = [BackendAppIndicator,
                         BackendGtkStatusIcon]
 
+        # Most versions of AppIndicator don't report left-clicks, so use our
+        # own item for toggling.
+        if BackendAppIndicator in backends and \
+           config.status_icon_left_click_action == \
+           StatusIconLeftClickActionEnum.toggle:
+            backends.insert(0, BackendStatusNotifierItem)
+
         tooltip = "Onboard {} ({})".format(
             config.version, WaylandUtils.get_display_backend_label())
 
@@ -336,6 +344,272 @@ class BackendGtkStatusIcon(BackendBase):
         elif len(args) == 3:  # in <=Xenial?
             x, y, status_icon = args
             return Gtk.StatusIcon.position_menu(gtk_menu, x, y, status_icon)
+
+
+class LayerShellMenuHost:
+    """
+    Shows a GtkMenu at the mouse pointer without a parent window.
+
+    Wayland menus need a parent surface, but a click on the status icon
+    arrives over D-Bus and gives us none. So cover the monitor with an
+    invisible layer-shell surface, wait for the pointer to enter it and open
+    the menu there. Clicks outside of the menu hit that surface and close
+    the menu, as usual.
+    """
+
+    # Fallback in case the pointer isn't on the covered monitor [ms]
+    ENTER_TIMEOUT = 400
+
+    def __init__(self, gtk_menu):
+        self._gtk_menu = gtk_menu
+        self._window = None
+        self._timer = 0
+        self._popped_up = False
+        gtk_menu.connect("deactivate", self._on_menu_deactivate)
+
+    @staticmethod
+    def is_supported():
+        return WaylandUtils.is_layer_shell_available()
+
+    def popup(self, x, y):
+        self.close()
+
+        from gi.repository import GtkLayerShell
+
+        window = Gtk.Window()
+        window.set_decorated(False)
+        window.set_app_paintable(True)
+        visual = window.get_screen().get_rgba_visual()
+        if visual:
+            window.set_visual(visual)
+        window.connect("draw", self._on_draw)
+
+        GtkLayerShell.init_for_window(window)
+        GtkLayerShell.set_namespace(window, "onboard-menu")
+        GtkLayerShell.set_layer(window, GtkLayerShell.Layer.OVERLAY)
+        for edge in (GtkLayerShell.Edge.LEFT, GtkLayerShell.Edge.RIGHT,
+                     GtkLayerShell.Edge.TOP, GtkLayerShell.Edge.BOTTOM):
+            GtkLayerShell.set_anchor(window, edge, True)
+        # cover panels too
+        GtkLayerShell.set_exclusive_zone(window, -1)
+
+        monitor = self._find_monitor(x, y)
+        if monitor:
+            GtkLayerShell.set_monitor(window, monitor)
+
+        window.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK |
+                          Gdk.EventMask.POINTER_MOTION_MASK |
+                          Gdk.EventMask.BUTTON_PRESS_MASK)
+        window.connect("enter-notify-event", self._on_pointer_event)
+        window.connect("motion-notify-event", self._on_pointer_event)
+        window.connect("button-press-event", self._on_button_press)
+
+        self._window = window
+        self._popped_up = False
+        window.show_all()
+        self._timer = GLib.timeout_add(self.ENTER_TIMEOUT, self._on_timeout)
+
+    def close(self):
+        if self._timer:
+            GLib.source_remove(self._timer)
+            self._timer = 0
+        if self._window:
+            window, self._window = self._window, None
+            window.destroy()
+
+    @staticmethod
+    def _find_monitor(x, y):
+        display = Gdk.Display.get_default()
+        for i in range(display.get_n_monitors()):
+            monitor = display.get_monitor(i)
+            r = monitor.get_geometry()
+            if r.x <= x < r.x + r.width and r.y <= y < r.y + r.height:
+                return monitor
+        return None
+
+    @staticmethod
+    def _on_draw(window, cr):
+        cr.set_source_rgba(0, 0, 0, 0)
+        cr.set_operator(cairo.OPERATOR_SOURCE)
+        cr.paint()
+        return True
+
+    def _popup_at(self, x, y, event=None):
+        if self._popped_up or not self._window:
+            return
+        self._popped_up = True
+        if self._timer:
+            GLib.source_remove(self._timer)
+            self._timer = 0
+        rect = Gdk.Rectangle()
+        rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
+        _logger.debug("status menu at {}, {}".format(rect.x, rect.y))
+        self._gtk_menu.popup_at_rect(self._window.get_window(), rect,
+                                     Gdk.Gravity.SOUTH_EAST,
+                                     Gdk.Gravity.NORTH_WEST, event)
+
+    def _on_pointer_event(self, window, event):
+        self._popup_at(event.x, event.y, event)
+        return False
+
+    def _on_button_press(self, window, event):
+        self._gtk_menu.popdown()
+        self.close()
+        return True
+
+    def _on_timeout(self):
+        self._timer = 0
+        if self._window:
+            size = self._window.get_allocation()
+            self._popup_at(size.width - 1, size.height - 1)
+        return False
+
+    def _on_menu_deactivate(self, menu):
+        # Menu items are activated after this, don't pull the rug yet.
+        GLib.idle_add(self.close)
+
+
+class BackendStatusNotifierItem(BackendBase):
+    """
+    Minimal StatusNotifierItem that shows/hides the keyboard on left-click
+    and opens the context menu on right-click.
+
+    libayatana-appindicator usually doesn't implement Activate(), and
+    desktops like KDE Plasma then open the menu on left-click too.
+    Used only when "status-icon-left-click-action" is "toggle".
+    """
+
+    WATCHER_NAME = "org.kde.StatusNotifierWatcher"
+    WATCHER_PATH = "/StatusNotifierWatcher"
+    ITEM_IFACE = "org.kde.StatusNotifierItem"
+    ITEM_PATH = "/StatusNotifierItem"
+
+    INTROSPECTION_XML = """
+    <node>
+      <interface name="org.kde.StatusNotifierItem">
+        <property name="Category" type="s" access="read"/>
+        <property name="Id" type="s" access="read"/>
+        <property name="Title" type="s" access="read"/>
+        <property name="Status" type="s" access="read"/>
+        <property name="IconName" type="s" access="read"/>
+        <property name="IconThemePath" type="s" access="read"/>
+        <property name="ItemIsMenu" type="b" access="read"/>
+        <method name="Activate">
+          <arg name="x" type="i" direction="in"/>
+          <arg name="y" type="i" direction="in"/>
+        </method>
+        <method name="SecondaryActivate">
+          <arg name="x" type="i" direction="in"/>
+          <arg name="y" type="i" direction="in"/>
+        </method>
+        <method name="ContextMenu">
+          <arg name="x" type="i" direction="in"/>
+          <arg name="y" type="i" direction="in"/>
+        </method>
+        <method name="Scroll">
+          <arg name="delta" type="i" direction="in"/>
+          <arg name="orientation" type="s" direction="in"/>
+        </method>
+        <signal name="NewTitle"/>
+        <signal name="NewStatus">
+          <arg name="status" type="s"/>
+        </signal>
+      </interface>
+    </node>"""
+
+    def __init__(self, menu):
+        BackendBase.__init__(self, menu)
+        self._visible = False
+        self._title = self.title
+
+        # There would be no way to open the menu without it.
+        if not LayerShellMenuHost.is_supported():
+            raise RuntimeError("layer-shell not available")
+        self._menu_host = LayerShellMenuHost(menu.get_gtk_menu())
+        self._registration_id = 0
+        self._watch_id = 0
+
+        try:
+            self._bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            has_owner = self._bus.call_sync(
+                "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                "org.freedesktop.DBus", "NameHasOwner",
+                GLib.Variant("(s)", (self.WATCHER_NAME,)),
+                None, Gio.DBusCallFlags.NONE, 1000, None).unpack()[0]
+            if not has_owner:
+                raise RuntimeError("no StatusNotifierWatcher on the bus")
+
+            info = Gio.DBusNodeInfo.new_for_xml(self.INTROSPECTION_XML)
+            self._registration_id = self._bus.register_object(
+                self.ITEM_PATH, info.interfaces[0],
+                self._on_method_call, self._on_get_property, None)
+        except GLib.Error as ex:
+            raise RuntimeError(ex)
+
+        # Also registers again when the desktop's panel restarts.
+        self._watch_id = Gio.bus_watch_name_on_connection(
+            self._bus, self.WATCHER_NAME, Gio.BusNameWatcherFlags.NONE,
+            self._on_watcher_appeared, None)
+
+    def cleanup(self):
+        self._menu_host.close()
+        if self._watch_id:
+            Gio.bus_unwatch_name(self._watch_id)
+            self._watch_id = 0
+        if self._registration_id:
+            self._bus.unregister_object(self._registration_id)
+            self._registration_id = 0
+
+    def _on_watcher_appeared(self, bus, name, owner):
+        bus.call(self.WATCHER_NAME, self.WATCHER_PATH, self.WATCHER_NAME,
+                 "RegisterStatusNotifierItem",
+                 GLib.Variant("(s)", (bus.get_unique_name(),)),
+                 None, Gio.DBusCallFlags.NONE, -1, None,
+                 self._on_registered)
+
+    def _on_registered(self, bus, result):
+        try:
+            bus.call_finish(result)
+        except GLib.Error as ex:
+            _logger.warning("Failed to register the status icon: " +
+                            unicode_str(ex))
+
+    def _on_method_call(self, bus, sender, path, iface, method,
+                        params, invocation):
+        invocation.return_value(None)
+        if method == "ContextMenu" or \
+           method == "Activate" and \
+           config.status_icon_left_click_action == \
+           StatusIconLeftClickActionEnum.menu:
+            self._menu_host.popup(*params.unpack())
+        elif method in ("Activate", "SecondaryActivate"):
+            self._menu.on_show_keyboard_toggle()
+
+    def _on_get_property(self, bus, sender, path, iface, name):
+        return {
+            "Category": GLib.Variant("s", self.category),
+            "Id": GLib.Variant("s", self.id),
+            "Title": GLib.Variant("s", self._title),
+            "Status": GLib.Variant("s", self._get_status()),
+            "IconName": GLib.Variant("s", self.icon_name),
+            "IconThemePath": GLib.Variant("s", ""),
+            "ItemIsMenu": GLib.Variant("b", False),
+        }.get(name)
+
+    def _get_status(self):
+        return "Active" if self._visible else "Passive"
+
+    def _emit(self, signal, params=None):
+        self._bus.emit_signal(None, self.ITEM_PATH, self.ITEM_IFACE,
+                              signal, params)
+
+    def set_tooltip(self, text):
+        self._title = text
+        self._emit("NewTitle")
+
+    def set_visible(self, visible):
+        self._visible = visible
+        self._emit("NewStatus", GLib.Variant("(s)", (self._get_status(),)))
 
 
 class BackendAppIndicator(BackendBase):

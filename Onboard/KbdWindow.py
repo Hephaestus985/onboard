@@ -294,11 +294,16 @@ class KbdWindowBase:
                            " screen doesn't support alpha channels"))
         return False
 
-    def _show_first_time(self):
+    def _show_first_time(self, visible=True):
         self.update_window_options()
         self.update_window_scaling_factor(True)
         self.pre_render_keys(*self.get_size())
-        self.show()
+        if visible or not WaylandUtils.is_wayland():
+            self.show()
+        else:
+            # Start hidden. Don't show the window just to hide it again, else
+            # a generic icon can flash up in the taskbar.
+            self.realize()
 
     def move_resize(self, x, y, w, h):
         if not self.keyboard_widget.is_drag_initiated():
@@ -483,7 +488,7 @@ class KbdWindowBase:
         # Lazily show the window for smooth startup,
         # in particular with force-to-top mode enabled.
         if not self.get_realized():
-            self._show_first_time()
+            self._show_first_time(visible)
 
         # Make sure the move button stays visible
         # Do this on hiding the window, because the window position

@@ -997,7 +997,8 @@ class FlatKey(FullSizeKey):
 
     def draw(self, context, lod=LOD.FULL):
         # draw only when pressed, to blend in with the word list bar
-        if self.pressed or self.active or self.scanned:
+        if self.pressed and config.keyboard.key_highlight_enabled or \
+           self.active or self.scanned:
             self.draw_geometry(context, lod)
         self.draw_image(context, lod)
         self.draw_label(context, lod)

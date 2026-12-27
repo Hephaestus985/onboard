@@ -807,6 +807,18 @@ def brighten(amount, r, g, b, a=0.0):
         l = 0.0
     return list(colorsys.hls_to_rgb(h, l, s)) + [a]
 
+def luminance(rgba):
+    """
+    Perceived brightness of a color [0.0...1.0]
+
+    Doctests:
+    >>> round(luminance([1.0, 1.0, 1.0, 1.0]), 2)
+    1.0
+    >>> luminance([1.0, 0.0, 0.0]) < luminance([0.0, 1.0, 0.0])
+    True
+    """
+    return 0.299 * rgba[0] + 0.587 * rgba[1] + 0.114 * rgba[2]
+
 def linint_rgba(k, rgba1, rgba2):
     """ interpolate between two colors """
     linint = lambda k, a, b: a + (b - a) * k

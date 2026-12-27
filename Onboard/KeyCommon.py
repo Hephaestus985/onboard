@@ -31,7 +31,8 @@ from math import pi
 import re
 
 from Onboard.utils import Rect, LABEL_MODIFIERS, Modifiers, \
-                          polygon_to_rounded_path
+                          polygon_to_rounded_path, hexcolor_to_rgba, \
+                          luminance
 
 from Onboard.Layout import DrawingItem
 
@@ -567,10 +568,68 @@ class RectKeyCommon(KeyCommon):
                      self.prelight, self.pressed,
                      self.active, self.locked,
                      self.sensitive, self.scanned, self.hover)
+        customize = state is None and self.pressed and \
+            self.color_scheme and self._is_highlight_customized()
+        if customize:
+            co = config.keyboard
+            color_key += (co.key_highlight_enabled,
+                          co.key_highlight_color,
+                          co.key_highlight_transparency)
         try:
             return self.colors[color_key]
         except KeyError:
+            if customize:
+                rgba = self._get_custom_highlight_color(element)
+                self.colors[color_key] = rgba
+                return rgba
             return self.cache_color(element, color_key, state)
+
+    @staticmethod
+    def _is_highlight_customized():
+        """ Do the user's settings change the theme's look of pressed keys? """
+        co = config.keyboard
+        return not co.key_highlight_enabled or \
+            bool(co.key_highlight_color) or \
+            co.key_highlight_transparency > 0.0
+
+    def _get_custom_highlight_color(self, element):
+        """ Color of the pressed key according to the user's settings """
+        def get_scheme_color(element, state):
+            return self.color_scheme.get_key_rgba(self, element, state)
+
+        co = config.keyboard
+        pressed_state = self.get_state()
+
+        # What would the key look like if it wasn't pressed?
+        base_state = dict(pressed_state, pressed=False)
+        if not any(base_state[name] for name in
+                   ("prelight", "active", "locked", "scanned")):
+            base_state["hover"] = self.hover
+
+        base = get_scheme_color(element, base_state)
+        opaqueness = 1.0 - co.key_highlight_transparency / 100.0
+        if not co.key_highlight_enabled or opaqueness <= 0.0:
+            return base
+
+        def blend(rgba):
+            return [b + (h - b) * opaqueness for b, h in zip(base, rgba)]
+
+        custom_rgb = hexcolor_to_rgba(co.key_highlight_color) \
+            if co.key_highlight_color else None
+
+        if element in ("fill", "stroke"):
+            if custom_rgb:
+                return blend(list(custom_rgb[:3]) + [1.0])
+            return blend(get_scheme_color(element, pressed_state))
+
+        rgba = blend(get_scheme_color(element, pressed_state))
+        if custom_rgb and element in ("label", "secondary-label"):
+            # Keep labels readable on any color.
+            background = luminance(self.get_fill_color())
+            if abs(luminance(rgba) - background) < 0.3:
+                level = 0.0 if background > 0.5 else 1.0
+                rgba = [level, level, level, rgba[3]]
+        return rgba
 
     def get_fullsize_rect(self):
         """ Get bounding box of the key at 100% size in logical coordinates """

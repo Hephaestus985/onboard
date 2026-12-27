@@ -1651,6 +1651,9 @@ class ConfigKeyboard(ConfigObject):
                                            enum={"GTK" : 0,
                                                  "XInput" : 1,
                                                 })
+        self.add_key("key-highlight-enabled", True)
+        self.add_key("key-highlight-color", "")     # "" for theme color
+        self.add_key("key-highlight-transparency", 0.0)
         self.add_key("touch-feedback-enabled", False)
         self.add_key("touch-feedback-size", 0)
         self.add_key("audio-feedback-enabled", False)

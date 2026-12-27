@@ -306,6 +306,22 @@ delayed-stroke: generate key-press and key-release on button-release, there is n
             <summary>Input event source</summary>
             <description>Receive pointing device events from either GTK (safe) or XInput (recommended if it works).'XInput' gets around a number of pointer grab issues. In particular, it allows to freely type into text entries with pop-up windows, for example in the firefox URL-bar.</description>
         </key>
+        <key name="key-highlight-enabled" type="b">
+            <default>true</default>
+            <summary>Highlight pressed keys</summary>
+            <description>Change the color of keys while they are pressed.</description>
+        </key>
+        <key name="key-highlight-color" type="s">
+            <default>""</default>
+            <summary>Highlight color of pressed keys</summary>
+            <description>Color of pressed keys as '#rrggbb'. If empty, the color of the current theme is used.</description>
+        </key>
+        <key name="key-highlight-transparency" type="d">
+            <range min="0.0" max="100.0"/>
+            <default>0.0</default>
+            <summary>Highlight transparency of pressed keys</summary>
+            <description>Lets the regular key color shine through the highlight. 0 for opaque, 100 for invisible.</description>
+        </key>
         <key name="touch-feedback-enabled" type="b">
             <default>false</default>
             <summary>Touch feedback enabled</summary>

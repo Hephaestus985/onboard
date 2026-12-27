@@ -46,7 +46,7 @@ from Onboard.Appearance      import Theme, ColorScheme
 from Onboard.Scanner         import ScanMode, ScanDevice
 from Onboard.XInput          import XIDeviceManager, XIEventType
 from Onboard.utils           import unicode_str, open_utf8, escape_markup, \
-                                    XDGDirs
+                                    XDGDirs, hexcolor_to_rgba
 from Onboard.WindowUtils     import show_ask_string_dialog, \
                                     show_confirmation_dialog
 from Onboard.UDevTracker     import UDevTracker
@@ -441,6 +441,7 @@ class Settings(DialogBuilder):
                               _get, _set)
 
         # Keyboard - first page
+        self._init_key_highlight()
         self.bind_check("touch_feedback_enabled_toggle",
                         config.keyboard, "touch_feedback_enabled")
 
@@ -689,6 +690,62 @@ class Settings(DialogBuilder):
 
     def on_keep_aspect_ratio_toggled(self, widget):
         config.window.keep_aspect_ratio = widget.get_active()
+
+    def _init_key_highlight(self):
+        co = config.keyboard
+        self.bind_check("key_highlight_enabled_toggle",
+                        co, "key_highlight_enabled")
+        self.bind_scale("key_highlight_transparency_scale",
+                        co, "key_highlight_transparency")
+
+        # An empty color string stands for the color of the theme.
+        def _get(config_object, key):
+            return bool(getattr(config_object, key))
+
+        def _set(config_object, key, value):
+            setattr(config_object, key,
+                    self._get_key_highlight_button_color() if value else "")
+
+        button = self.wid("key_highlight_color_button")
+        self.bind_check("key_highlight_custom_color_toggle",
+                        co, "key_highlight_color", _get, _set)
+        button.connect("color-set", self._on_key_highlight_color_set)
+
+        for notify_add in (co.key_highlight_enabled_notify_add,
+                           co.key_highlight_color_notify_add,
+                           config.theme_settings.
+                           color_scheme_filename_notify_add):
+            notify_add(lambda x: self._update_key_highlight_widgets())
+        self._update_key_highlight_widgets()
+
+    def _get_key_highlight_button_color(self):
+        rgba = self.wid("key_highlight_color_button").get_rgba()
+        return "#{:02x}{:02x}{:02x}".format(
+            *(int(round(c * 255)) for c in (rgba.red, rgba.green, rgba.blue)))
+
+    def _on_key_highlight_color_set(self, button):
+        config.keyboard.key_highlight_color = \
+            self._get_key_highlight_button_color()
+
+    def _update_key_highlight_widgets(self):
+        co = config.keyboard
+        self.wid("key_highlight_options_box"). \
+            set_sensitive(co.key_highlight_enabled)
+
+        color = hexcolor_to_rgba(co.key_highlight_color) \
+            if co.key_highlight_color else None
+        if color is None:
+            # show the color of the theme
+            filename = config.theme_settings.color_scheme_filename
+            color_scheme = ColorScheme.load(filename) if filename else None
+            if color_scheme:
+                state = {name: False for name in
+                         ("prelight", "active", "locked", "scanned", "hover")}
+                state["pressed"] = True
+                color = color_scheme.get_default_key_rgba("fill", state)
+        if color is not None:
+            self.wid("key_highlight_color_button"). \
+                set_rgba(Gdk.RGBA(*color[:3], 1.0))
 
     def _update_touch_feedback_size_label(self, value=0):
         value = config.keyboard.touch_feedback_size

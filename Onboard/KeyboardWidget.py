@@ -26,6 +26,8 @@ from __future__ import division, print_function, unicode_literals
 import sys
 import time
 from math import sin, pi
+
+import cairo
 from gi.repository          import GLib, Gdk, Gtk
 
 from Onboard.Version import require_gi_versions
@@ -292,6 +294,10 @@ class KeyboardWidget(Gtk.DrawingArea, WindowManipulatorAspectRatio,
     TRANSITION_DURATION_SLIDE = 0.25
     TRANSITION_DURATION_OPACITY_HIDE = 0.3
 
+    # Size changes in quicker succession than this count as continuous
+    # resizing; draw at full quality again when they stop for as long. [s]
+    CONTINUOUS_RESIZE_INTERVAL = 0.2
+
     def __init__(self, keyboard):
         Gtk.DrawingArea.__init__(self)
         WindowManipulatorAspectRatio.__init__(self)
@@ -339,6 +345,8 @@ class KeyboardWidget(Gtk.DrawingArea, WindowManipulatorAspectRatio,
         self._transition_state.y.value = 0.0
 
         self._configure_timer = Timer()
+        self._resize_snapshot = None        # cairo surface
+        self._resize_snapshot_size = None   # logical size (w, h)
 
         self._language_menu = LanguageMenu(self)
         self._suggestion_menu = SuggestionMenu(self)
@@ -408,6 +416,7 @@ class KeyboardWidget(Gtk.DrawingArea, WindowManipulatorAspectRatio,
         self._auto_release_timer.stop()
         self.stop_click_polling()
         self._configure_timer.stop()
+        self._resize_snapshot = None
         self.close_key_popup()
 
         # free xserver memory
@@ -1002,9 +1011,42 @@ class KeyboardWidget(Gtk.DrawingArea, WindowManipulatorAspectRatio,
     def _on_configure_event(self, widget, user_data):
         if self.is_new_layout_size(self.get_allocated_width(),
                                    self.get_allocated_height()):
+            self._update_resize_snapshot()
             self.update_layout()
             self.update_touch_handles_positions()
             self.invalidate_for_resize(self._lod)
+
+    def _update_resize_snapshot(self):
+        """
+        Rendering all keys takes far longer than there is time between two
+        frames. While the window is continuously being resized, stretch an
+        image of the keyboard instead. This doesn't rely on drag handles, as
+        we aren't told when the window manager resizes the window.
+        Call this before the layout is updated to the new size.
+        """
+        if self._configure_timer.is_running() and \
+           self._resize_snapshot is None:
+            self._resize_snapshot = self._create_snapshot()
+        self._configure_timer.start(self.CONTINUOUS_RESIZE_INTERVAL,
+                                    self._on_resize_finished)
+
+    def _create_snapshot(self):
+        """ Image of the keyboard at the size of the current layout """
+        window = self.get_window()
+        w, h = int(self.canvas_rect.w), int(self.canvas_rect.h)
+        if not window or w <= 0 or h <= 0:
+            return None
+        surface = window.create_similar_surface(cairo.CONTENT_COLOR_ALPHA,
+                                                w, h)
+        LayoutView.draw(self, self, cairo.Context(surface))
+        self._resize_snapshot_size = (w, h)
+        return surface
+
+    def _on_resize_finished(self):
+        if self._resize_snapshot is not None:
+            self._resize_snapshot = None
+            self.redraw()
+        return False
 
     def on_enter_notify(self, widget, event):
         self.keyboard.on_activity_detected()
@@ -1472,7 +1514,22 @@ class KeyboardWidget(Gtk.DrawingArea, WindowManipulatorAspectRatio,
     def update_touch_handles_positions(self):
         self.touch_handles.update_positions(self.get_keyboard_frame_rect())
 
+    def _draw_resize_snapshot(self, context):
+        w, h = self._resize_snapshot_size
+        context.save()
+        context.scale(self.get_allocated_width() / w,
+                      self.get_allocated_height() / h)
+        context.set_source_surface(self._resize_snapshot, 0, 0)
+        context.get_source().set_filter(cairo.FILTER_BILINEAR)
+        context.get_source().set_extend(cairo.EXTEND_PAD)
+        context.paint_with_alpha(self._opacity)
+        context.restore()
+
     def _on_draw(self, widget, context):
+        if self._resize_snapshot is not None:
+            self._draw_resize_snapshot(context)
+            return
+
         context.push_group()
 
         decorated = LayoutView.draw(self, widget, context)

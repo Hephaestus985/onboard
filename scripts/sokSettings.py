@@ -16,6 +16,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program. If not, see <http://www.gnu.org/licenses/>.
 
+import os
 import sys
 
 # Use the interpreter running Onboard, not whatever "python3" is first on
@@ -25,7 +26,17 @@ PYTHON_EXECUTABLE = sys.executable or "python3"
 from gi.repository import GLib
 
 def run():
-    GLib.spawn_async(argv=[PYTHON_EXECUTABLE,
-                           "-cfrom Onboard.settings import Settings\ns = Settings(False)"],
+    # Load the same Onboard package that is running now. Without this,
+    # Preferences fails to open when Onboard runs from the source directory
+    # and isn't installed system-wide.
+    import Onboard
+    package_parent = os.path.dirname(os.path.dirname(
+        os.path.abspath(Onboard.__file__)))
+    code = ("import sys\n"
+            "sys.path.insert(0, {!r})\n"
+            "from Onboard.settings import Settings\n"
+            "s = Settings(False)").format(package_parent)
+
+    GLib.spawn_async(argv=[PYTHON_EXECUTABLE, "-c", code],
                      flags=GLib.SpawnFlags.SEARCH_PATH)
 

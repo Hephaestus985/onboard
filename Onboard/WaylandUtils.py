@@ -120,12 +120,175 @@ def is_kde_plasma():
     return False
 
 
+def _get_kwin_rules_file():
+    cfg_dir = os.environ.get("XDG_CONFIG_HOME") or \
+              os.path.expanduser("~/.config")
+    return os.path.join(cfg_dir, "kwinrulesrc")
+
+
+def _write_kwin_rules(cfg_file, parser):
+    """ Write ``parser``'s contents to ``cfg_file``. True on success. """
+    import io
+
+    # KConfig style: 'key=value' without spaces around the delimiter.
+    buf = io.StringIO()
+    parser.write(buf, space_around_delimiters=False)
+
+    # Atomic write: tmp file in same dir + rename, so a crash mid-write
+    # can't leave kwinrulesrc truncated.
+    tmp_file = cfg_file + ".onboard.tmp"
+    try:
+        os.makedirs(os.path.dirname(cfg_file), exist_ok=True)
+        with open(tmp_file, "w", encoding="utf-8") as f:
+            f.write(buf.getvalue())
+        os.replace(tmp_file, cfg_file)
+    except OSError as e:
+        _logger.warning("Could not write %s: %s", cfg_file, e)
+        try:
+            os.unlink(tmp_file)
+        except OSError:
+            pass
+        return False
+    return True
+
+
+def save_kwin_rule_position(x, y, rule_name="onboard"):
+    """
+    Store the window position in our KWin rule, if that rule is set to
+    remember it. No KWin reconfigure needed, KWin already knows the position.
+    """
+    import configparser
+
+    cfg_file = _get_kwin_rules_file()
+    parser = configparser.ConfigParser(interpolation=None,
+                                       allow_no_value=True)
+    parser.optionxform = str
+    try:
+        with open(cfg_file, "r", encoding="utf-8") as f:
+            parser.read_string(f.read())
+    except (OSError, configparser.Error) as e:
+        _logger.warning("Could not parse %s: %s -- window position not saved",
+                        cfg_file, e)
+        return
+
+    position = "{},{}".format(x, y)
+    if parser.get(rule_name, "positionrule", fallback="") == "4" and \
+       parser.get(rule_name, "position", fallback="") != position:
+        parser.set(rule_name, "position", position)
+        if _write_kwin_rules(cfg_file, parser):
+            _logger.debug("Saved window position %s", position)
+
+
+class KWinPositionTracker:
+    """
+    Saves the position of the keyboard window when the user has moved it.
+
+    With "remember" position rules KWin restores the position while it is
+    running, but at least KWin 6.6 doesn't write it to kwinrulesrc. The
+    position is then lost at logout and whenever KWin reloads its rules.
+    Wayland clients aren't told their position, so let a small KWin script
+    report it.
+    """
+
+    OBJECT_PATH = "/org/onboard/Onboard/KWinPositionTracker"
+    IFACE = "org.onboard.Onboard.KWinPositionTracker"
+    SCRIPT_NAME = "onboard-position-tracker"
+
+    INTROSPECTION_XML = """
+    <node>
+      <interface name="org.onboard.Onboard.KWinPositionTracker">
+        <method name="Moved">
+          <arg name="position" type="s" direction="in"/>
+        </method>
+      </interface>
+    </node>"""
+
+    SCRIPT = """
+    function track(w) {{
+        if (String(w.resourceClass) !== "{app_id}" || !w.normalWindow)
+            return;
+        w.interactiveMoveResizeFinished.connect(function() {{
+            callDBus("{service}", "{path}", "{iface}", "Moved",
+                     Math.round(w.frameGeometry.x) + "," +
+                     Math.round(w.frameGeometry.y));
+        }});
+    }}
+    workspace.windowList().forEach(track);
+    workspace.windowAdded.connect(track);
+    """
+
+    def __init__(self, app_id="onboard"):
+        self._bus = None
+        self._registration_id = 0
+        self._script_file = None
+        try:
+            self._bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            info = Gio.DBusNodeInfo.new_for_xml(self.INTROSPECTION_XML)
+            self._registration_id = self._bus.register_object(
+                self.OBJECT_PATH, info.interfaces[0],
+                self._on_method_call, None, None)
+
+            self._script_file = os.path.join(
+                GLib.get_user_runtime_dir(),
+                "onboard-kwin-{}.js".format(os.getpid()))
+            with open(self._script_file, "w", encoding="utf-8") as f:
+                f.write(self.SCRIPT.format(
+                    app_id=app_id, service=self._bus.get_unique_name(),
+                    path=self.OBJECT_PATH, iface=self.IFACE))
+
+            self._unload_script()  # left over from a crash
+            script_id = self._call_kwin(
+                "/Scripting", "org.kde.kwin.Scripting", "loadScript",
+                GLib.Variant("(ss)", (self._script_file,
+                                      self.SCRIPT_NAME)))[0]
+            self._call_kwin("/Scripting/Script{}".format(script_id),
+                            "org.kde.kwin.Script", "run")
+        except (GLib.Error, OSError) as e:
+            _logger.warning("Can't track the window position, it will be "
+                            "forgotten at logout: %s", e)
+
+    def cleanup(self):
+        if self._registration_id:
+            self._bus.unregister_object(self._registration_id)
+            self._registration_id = 0
+            try:
+                self._unload_script()
+            except GLib.Error as e:
+                _logger.debug("Unloading the KWin script failed: %s", e)
+        if self._script_file:
+            try:
+                os.unlink(self._script_file)
+            except OSError:
+                pass
+            self._script_file = None
+
+    def _unload_script(self):
+        self._call_kwin("/Scripting", "org.kde.kwin.Scripting",
+                        "unloadScript",
+                        GLib.Variant("(s)", (self.SCRIPT_NAME,)))
+
+    def _call_kwin(self, path, iface, method, params=None):
+        return self._bus.call_sync("org.kde.KWin", path, iface, method,
+                                   params, None, Gio.DBusCallFlags.NONE,
+                                   2000, None).unpack()
+
+    def _on_method_call(self, bus, sender, path, iface, method,
+                        params, invocation):
+        invocation.return_value(None)
+        try:
+            x, y = [int(v) for v in params.unpack()[0].split(",")]
+        except ValueError:
+            return
+        save_kwin_rule_position(x, y)
+
+
 def install_kwin_rule(app_id="onboard",
                      rule_name="onboard",
                      description="Onboard on-screen keyboard"):
     """
     Idempotently install a KWin window rule that marks the Onboard window
-    as not-focus-stealing and always-on-top. Returns True on success.
+    as not-focus-stealing and always-on-top, and that remembers its position.
+    Returns True on success.
 
     The rule is written to ``~/.config/kwinrulesrc`` (user scope, no sudo).
     KWin is asked to reload via D-Bus; if that fails the change still
@@ -142,12 +305,9 @@ def install_kwin_rule(app_id="onboard",
     refusing keyboard focus.
     """
     import configparser
-    import io
     import subprocess
 
-    cfg_dir = os.environ.get("XDG_CONFIG_HOME") or \
-              os.path.expanduser("~/.config")
-    cfg_file = os.path.join(cfg_dir, "kwinrulesrc")
+    cfg_file = _get_kwin_rules_file()
 
     parser = configparser.ConfigParser(interpolation=None,
                                         allow_no_value=True)
@@ -219,6 +379,14 @@ def install_kwin_rule(app_id="onboard",
     for k, v in values.items():
         parser.set(rule_name, k, v)
 
+    # Wayland clients can't position their own windows, so KWin would place
+    # the keyboard anew each time it is shown. 'positionrule=4' = "remember":
+    # KWin stores the position in this rule's 'position' key whenever the
+    # window was moved. Only set it if there is no position rule yet, so that
+    # users can pick a different one in the system settings.
+    if not parser.has_option(rule_name, "positionrule"):
+        parser.set(rule_name, "positionrule", "4")
+
     # Register the rule group in [General]. KWin has two formats here:
     #
     # * KWin >= 6.8 ("cascaded window rules"): every non-metadata group is
@@ -264,25 +432,7 @@ def install_kwin_rule(app_id="onboard",
                       rule_name, cfg_file)
         return True
 
-    # KConfig style: 'key=value' without spaces around the delimiter.
-    buf = io.StringIO()
-    parser.write(buf, space_around_delimiters=False)
-    new_text = buf.getvalue()
-
-    # Atomic write: tmp file in same dir + rename, so a crash mid-write
-    # can't leave kwinrulesrc truncated.
-    tmp_file = cfg_file + ".onboard.tmp"
-    try:
-        os.makedirs(cfg_dir, exist_ok=True)
-        with open(tmp_file, "w", encoding="utf-8") as f:
-            f.write(new_text)
-        os.replace(tmp_file, cfg_file)
-    except OSError as e:
-        _logger.warning("Could not write %s: %s", cfg_file, e)
-        try:
-            os.unlink(tmp_file)
-        except OSError:
-            pass
+    if not _write_kwin_rules(cfg_file, parser):
         return False
 
     # Hot-reload KWin so the rule takes effect immediately. Only fired when

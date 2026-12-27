@@ -129,12 +129,15 @@ class KbdWindowBase:
         #    sits anchored to the bottom of the screen.
         self._is_layer_shell = False
         self._uses_kwin_rule = False
+        self._kwin_position_tracker = None
         self._uses_gnome_extension = False
         if WaylandUtils.is_wayland():
             if WaylandUtils.is_kde_plasma():
                 # Best path for KDE: regular toplevel with KWin rule.
                 if WaylandUtils.install_kwin_rule(app_id="onboard"):
                     self._uses_kwin_rule = True
+                    self._kwin_position_tracker = \
+                        WaylandUtils.KWinPositionTracker(app_id="onboard")
                     _logger.info("Using KWin window rule for keyboard "
                                  "window (drag + resize stay available)")
                 else:
@@ -210,7 +213,9 @@ class KbdWindowBase:
         _logger.debug("Leaving __init__")
 
     def cleanup(self):
-        pass
+        if self._kwin_position_tracker:
+            self._kwin_position_tracker.cleanup()
+            self._kwin_position_tracker = None
 
     def _cb_screen_changed(self, widget, old_screen=None):
         self.detect_window_manager()

@@ -38,7 +38,7 @@ except ImportError:
 
 from Onboard.Version import require_gi_versions
 require_gi_versions()
-from gi.repository import GObject, Pango, Gdk, Gtk
+from gi.repository import GLib, GObject, Pango, Gdk, Gtk
 
 from Onboard.LayoutLoaderSVG import LayoutLoaderSVG
 from Onboard.SnippetView     import SnippetView
@@ -304,6 +304,11 @@ class Settings(DialogBuilder):
             dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
         else:
             _logger.warning("D-Bus bindings unavailable.")
+
+        # Becomes the app_id on Wayland. It has to match the name of the
+        # .desktop file, or taskbars show a generic icon. We may have been
+        # started with "python3 -c", see sokSettings.py.
+        GLib.set_prgname("onboard-settings")
 
         # finish config initialization
         config.init()

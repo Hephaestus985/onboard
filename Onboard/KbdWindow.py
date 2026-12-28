@@ -1376,6 +1376,10 @@ class KbdWindow(KbdWindowBase, WindowRectPersist, Gtk.Window):
         return rect
 
     def _on_delete_event(self, event, data=None):
+        if config.can_close_to_tray() and self.keyboard_widget:
+            self.keyboard_widget.keyboard.set_visible(False)
+            return True
+
         if config.lockdown.disable_quit:
             if self.keyboard_widget:
                 return True

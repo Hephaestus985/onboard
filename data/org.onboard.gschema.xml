@@ -79,6 +79,11 @@ If unavailable, 'AppIndicator' falls back to GtkStatusIcon.
             <description>Choose what left-clicking the status icon does. 'menu' opens the context menu (same as right-click). 'toggle' shows/hides the keyboard directly, as in versions prior to 1.4.4-4.
             </description>
         </key>
+        <key name="close-to-tray" type="b">
+            <default>false</default>
+            <summary>Hide when closing the window</summary>
+            <description>The close button of the window's title bar hides Onboard instead of quitting it. Only takes effect if there is a status icon or floating icon to show it again.</description>
+        </key>
         <key name="start-minimized" type="b">
             <default>false</default>
             <summary>Start onboard with a minimized window.</summary>

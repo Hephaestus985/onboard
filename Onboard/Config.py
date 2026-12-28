@@ -653,6 +653,7 @@ class Config(ConfigObject):
                      enum={"menu" : 0,
                            "toggle" : 1,
                           })
+        self.add_key("close-to-tray", False)
         self.add_key("start-minimized", False)
         self.add_key("show-tooltips", True)
         self.add_key("key-label-font", "")      # default font for all themes
@@ -1245,6 +1246,12 @@ class Config(ConfigObject):
         There might still be the launcher to unminimize it.
         """
         return self.is_icon_palette_in_use() or self.show_status_icon
+
+    def can_close_to_tray(self):
+        """ Hide instead of quit when the window is closed? """
+        return self.close_to_tray and \
+               self.has_unhide_option() and \
+               not self.xid_mode
 
     def has_window_decoration(self):
         """ Force-to-top mode doesn't support window decoration """

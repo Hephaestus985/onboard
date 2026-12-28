@@ -336,6 +336,8 @@ class Settings(DialogBuilder):
         self.status_icon_toggle.set_active(config.show_status_icon)
         config.show_status_icon_notify_add(self.status_icon_toggle.set_active)
 
+        self.bind_check("close_to_tray_toggle", config, "close_to_tray")
+
         self.start_minimized_toggle = builder.get_object(
             "start_minimized_toggle")
         self.start_minimized_toggle.set_active(config.start_minimized)
@@ -769,6 +771,9 @@ class Settings(DialogBuilder):
         force_to_top = config.is_force_to_top()
 
         # general
+        w = self.wid("close_to_tray_toggle")
+        w.set_sensitive(config.has_unhide_option())
+
         w = self.wid("status_icon_provider_box")
         w.set_sensitive(config.show_status_icon)
 

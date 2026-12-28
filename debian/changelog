@@ -1,3 +1,11 @@
+onboard (1.4.4-7kde2) unstable; urgency=medium
+
+  * [Fixes]
+  * dim keys that can't be used right now
+  * merge upstream: closed settings dialogs, docking with stacked monitors
+
+ -- John <jelle.bakker@friam.nl>  Mon, 28 Dec 2026 13:42:51 +0100
+
 onboard (1.4.4-7kde1) unstable; urgency=medium
 
   * [Features]

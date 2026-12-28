@@ -475,9 +475,10 @@ class ColorScheme(object):
 
         if state is None:
             state = key.get_state()
-            if "insensitive" in state:
-                state["insensitive"] = not key.sensitive
-                del state["sensitive"]
+            # get_state() reports the positive "sensitive" flag; the color
+            # rules match the negative "insensitive" state.
+            if "sensitive" in state:
+                state["insensitive"] = not state.pop("sensitive")
 
         rgb = None
         opacity = None
@@ -645,15 +646,7 @@ class ColorScheme(object):
         rgba = [0.0, 0.0, 0.0, 1.0]
 
         if element == "fill":
-            if key.is_key() and \
-               key.is_layer_button() and \
-               not any(state.values()):
-                # Special case for base fill color of layer buttons:
-                # default color is layer fill color (as in onboard <=0.95).
-                layer_index = key.get_layer_index()
-                rgba = self.get_layer_fill_rgba(layer_index)
-
-            elif state.get("pressed"):
+            if state.get("pressed"):
                 new_state = dict(list(state.items()))
                 new_state["pressed"] = False
                 rgba = self.get_key_rgba(key, element, new_state)

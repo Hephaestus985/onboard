@@ -599,6 +599,7 @@ class RectKeyCommon(KeyCommon):
 
         co = config.keyboard
         pressed_state = self.get_state()
+        pressed_state["insensitive"] = not pressed_state.pop("sensitive")
 
         # What would the key look like if it wasn't pressed?
         base_state = dict(pressed_state, pressed=False)

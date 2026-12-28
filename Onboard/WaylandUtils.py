@@ -524,6 +524,46 @@ def is_gnome_shell():
     return False
 
 
+def create_input_overlay(monitor, namespace, layer=None):
+    """
+    Create an invisible window that covers ``monitor``, or the active one if
+    that is None, and receives its pointer events. Doesn't take the keyboard
+    focus. Requires is_layer_shell_available().
+    """
+    import cairo
+    from gi.repository import Gtk
+
+    def on_draw(window, cr):
+        cr.set_source_rgba(0, 0, 0, 0)
+        cr.set_operator(cairo.OPERATOR_SOURCE)
+        cr.paint()
+        return True
+
+    ls = _get_layer_shell()
+    window = Gtk.Window()
+    window.set_decorated(False)
+    window.set_app_paintable(True)
+    visual = window.get_screen().get_rgba_visual()
+    if visual:
+        window.set_visual(visual)
+    window.connect("draw", on_draw)
+
+    ls.init_for_window(window)
+    ls.set_namespace(window, namespace)
+    ls.set_layer(window, ls.Layer.TOP if layer is None else layer)
+    for edge in (ls.Edge.LEFT, ls.Edge.RIGHT, ls.Edge.TOP, ls.Edge.BOTTOM):
+        ls.set_anchor(window, edge, True)
+    ls.set_exclusive_zone(window, -1)   # cover panels too
+    if monitor:
+        ls.set_monitor(window, monitor)
+
+    window.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK |
+                      Gdk.EventMask.POINTER_MOTION_MASK |
+                      Gdk.EventMask.BUTTON_PRESS_MASK |
+                      Gdk.EventMask.BUTTON_RELEASE_MASK)
+    return window
+
+
 def init_layer_shell(window, namespace="onboard"):
     """
     Turn ``window`` into a layer-shell surface (idempotent).

@@ -703,7 +703,13 @@ osk_click_mapper_convert_primary_click (PyObject *self, PyObject *args)
         Py_RETURN_NONE;
     }
 
-    dpy = GDK_DISPLAY_XDISPLAY (gdk_display_get_default ());
+    dpy = get_x_display(instance);
+    if (dpy == NULL) // on wayland?
+    {
+        stop_convert_click(info);
+        PyErr_SetString (OSK_EXCEPTION, "failed to get X display");
+        return NULL;
+    }
     modifier = get_modifier_state (dpy);
 
     info->button = button;

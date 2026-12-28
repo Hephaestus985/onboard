@@ -31,12 +31,14 @@ except ImportError:
 
 from Onboard.Version import require_gi_versions
 require_gi_versions()
-from gi.repository       import GObject
+from gi.repository       import Gdk, GLib, GObject, Gtk
 
 from Onboard.utils       import EventSource, unicode_str
 from Onboard.Timer       import DelayedLauncher
 from Onboard.ConfigUtils import ConfigObject
 from Onboard.XInput      import XIDeviceManager, XIEventType, XIEventMask
+from Onboard.UInputPointer import UInputPointer
+from Onboard             import WaylandUtils
 
 import Onboard.osk as osk
 
@@ -173,6 +175,222 @@ class CSButtonMapper(ClickSimulator):
 
     def set_exclusion_rects(self, rects):
         self._exclusion_rects = rects
+
+
+class CSWaylandOverlay(ClickSimulator):
+    """
+    Mouse click mapper for Wayland compositors with layer-shell support.
+
+    Wayland clients can neither grab the pointer nor convert the clicks other
+    windows receive. So catch the next click with an invisible surface that
+    covers the screen, remove it, and send the requested click with a virtual
+    mouse. The keyboard stays clickable on KDE, because our window rule keeps
+    it above that surface.
+
+    Drags take either a press-move-release or two clicks, one at the start
+    and one at the end.
+    """
+
+    # Give up when there was no click for this long [s], see osk_click_mapper.c
+    MAX_DURATION = 15
+
+    # Time for the compositor to remove our surface and to find the window
+    # below the pointer [ms]
+    UNMAP_DELAY = 100
+
+    # Minimum distance for a drag in one go
+    DRAG_THRESHOLD = 8
+
+    def __init__(self):
+        ClickSimulator.__init__(self)
+        self._button = self.PRIMARY_BUTTON
+        self._click_type = self.CLICK_TYPE_SINGLE
+        self._click_done_notify_callbacks = []
+        self._windows = []
+        self._timeout_id = 0
+        self._send_id = 0
+        self._press_point = None
+        self._drag_start = None
+        self._pointer = UInputPointer()
+
+    def cleanup(self):
+        self.end_mapping()
+        if self._send_id:
+            GLib.source_remove(self._send_id)
+            self._send_id = 0
+        self._pointer.close()
+        self._click_done_notify_callbacks = []
+
+    def supports_click_params(self, button, click_type):
+        return self._is_default(button, click_type) or \
+            WaylandUtils.is_layer_shell_available() and \
+            UInputPointer.is_available()
+
+    def _is_default(self, button, click_type):
+        return button == self.PRIMARY_BUTTON and \
+            click_type == self.CLICK_TYPE_SINGLE
+
+    def map_primary_click(self, event_source, button, click_type):
+        self.end_mapping()
+        if not event_source or \
+           self._is_default(button, click_type) or \
+           not self.supports_click_params(button, click_type):
+            return
+
+        try:
+            # Do this now, compositors need a moment to notice new devices.
+            self._pointer.open()
+        except OSError as ex:
+            _logger.warning("Can't create virtual mouse: " + unicode_str(ex))
+            return
+
+        self._button = button
+        self._click_type = click_type
+        self._show_windows()
+        self._restart_timeout()
+
+    def end_mapping(self):
+        self._stop_timeout()
+        for window in self._windows:
+            window.destroy()
+        self._windows = []
+        self._press_point = None
+        self._drag_start = None
+        self._button = self.PRIMARY_BUTTON
+        self._click_type = self.CLICK_TYPE_SINGLE
+
+    def is_mapping_active(self):
+        return bool(self._windows)
+
+    def end_mapped_click(self):
+        """
+        Called for clicks outside of the keyboard, which can only be the
+        ones we are waiting for. We end the mapping ourselves.
+        """
+        pass
+
+    def get_click_button(self):
+        return self._button
+
+    def get_click_type(self):
+        return self._click_type
+
+    def state_notify_add(self, callback):
+        self._click_done_notify_callbacks.append(callback)
+
+    def set_exclusion_rects(self, rects):
+        pass
+
+    def _finish(self):
+        self.end_mapping()
+
+        # update click type buttons
+        for callback in self._click_done_notify_callbacks:
+            callback(None)
+
+    def _restart_timeout(self):
+        self._stop_timeout()
+        self._timeout_id = GLib.timeout_add_seconds(self.MAX_DURATION,
+                                                    self._on_timeout)
+
+    def _stop_timeout(self):
+        if self._timeout_id:
+            GLib.source_remove(self._timeout_id)
+            self._timeout_id = 0
+
+    def _on_timeout(self):
+        self._timeout_id = 0
+        self._finish()
+        return False
+
+    def _show_windows(self):
+        display = Gdk.Display.get_default()
+        for i in range(display.get_n_monitors()):
+            monitor = display.get_monitor(i)
+            window = WaylandUtils.create_input_overlay(monitor, "onboard-click")
+            window.connect("realize", self._on_realize)
+            window.connect("button-press-event", self._on_button_press,
+                           monitor)
+            window.connect("button-release-event", self._on_button_release,
+                           monitor)
+            window.show_all()
+            self._windows.append(window)
+
+    @staticmethod
+    def _on_realize(window):
+        cursor = Gdk.Cursor.new_from_name(window.get_display(), "crosshair")
+        window.get_window().set_cursor(cursor)
+
+    @staticmethod
+    def _get_global_point(event, monitor):
+        r = monitor.get_geometry()
+        return r.x + event.x, r.y + event.y
+
+    def _on_button_press(self, window, event, monitor):
+        if event.type == Gdk.EventType.BUTTON_PRESS:
+            self._press_point = self._get_global_point(event, monitor)
+        return True
+
+    def _on_button_release(self, window, event, monitor):
+        press_point = self._press_point
+        self._press_point = None
+        if press_point is None:
+            return True
+        if event.button != 1:
+            self._finish()   # any other button cancels
+            return True
+
+        point = self._get_global_point(event, monitor)
+        start = press_point
+        if self._click_type == self.CLICK_TYPE_DRAG:
+            if self._drag_start is not None:
+                start = self._drag_start
+            elif abs(point[0] - press_point[0]) < self.DRAG_THRESHOLD and \
+                 abs(point[1] - press_point[1]) < self.DRAG_THRESHOLD:
+                self._drag_start = point
+                self._restart_timeout()
+                return True
+
+        # With touch input the pointer isn't where the click was.
+        device = event.get_source_device()
+        is_touch = bool(device) and \
+            device.get_source() == Gdk.InputSource.TOUCHSCREEN
+
+        button, click_type = self._button, self._click_type
+        self._finish()
+        window.get_display().flush()
+        self._send_id = GLib.timeout_add(self.UNMAP_DELAY, self._send_click,
+                                         button, click_type,
+                                         start, point, is_touch)
+        return True
+
+    def _send_click(self, button, click_type, start, end, is_touch):
+        self._send_id = 0
+        pointer = self._pointer
+        try:
+            if click_type == self.CLICK_TYPE_DRAG:
+                pointer.drag(button, self._to_relative(start),
+                             self._to_relative(end))
+            else:
+                if is_touch:
+                    pointer.move(*self._to_relative(end))
+                count = 2 if click_type == self.CLICK_TYPE_DOUBLE else 1
+                pointer.click(button, count)
+        except OSError as ex:
+            _logger.warning("Sending the click failed: " + unicode_str(ex))
+        return False
+
+    @staticmethod
+    def _to_relative(point):
+        """ Position relative to the area of all monitors [0.0...1.0] """
+        display = Gdk.Display.get_default()
+        rects = [display.get_monitor(i).get_geometry()
+                 for i in range(display.get_n_monitors())]
+        x0 = min(r.x for r in rects)
+        y0 = min(r.y for r in rects)
+        x1 = max(r.x + r.width for r in rects)
+        y1 = max(r.y + r.height for r in rects)
+        return (point[0] - x0) / (x1 - x0), (point[1] - y0) / (y1 - y0)
 
 
 class CSFloatingSlave(ClickSimulator):

@@ -26,7 +26,6 @@ import subprocess
 
 from Onboard.Version import require_gi_versions
 require_gi_versions()
-import cairo
 from gi.repository import Gdk, Gio, GLib, GObject, Gtk
 
 from Onboard.definitions import StatusIconProviderEnum, \
@@ -375,31 +374,9 @@ class LayerShellMenuHost:
         self.close()
 
         from gi.repository import GtkLayerShell
-
-        window = Gtk.Window()
-        window.set_decorated(False)
-        window.set_app_paintable(True)
-        visual = window.get_screen().get_rgba_visual()
-        if visual:
-            window.set_visual(visual)
-        window.connect("draw", self._on_draw)
-
-        GtkLayerShell.init_for_window(window)
-        GtkLayerShell.set_namespace(window, "onboard-menu")
-        GtkLayerShell.set_layer(window, GtkLayerShell.Layer.OVERLAY)
-        for edge in (GtkLayerShell.Edge.LEFT, GtkLayerShell.Edge.RIGHT,
-                     GtkLayerShell.Edge.TOP, GtkLayerShell.Edge.BOTTOM):
-            GtkLayerShell.set_anchor(window, edge, True)
-        # cover panels too
-        GtkLayerShell.set_exclusive_zone(window, -1)
-
-        monitor = self._find_monitor(x, y)
-        if monitor:
-            GtkLayerShell.set_monitor(window, monitor)
-
-        window.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK |
-                          Gdk.EventMask.POINTER_MOTION_MASK |
-                          Gdk.EventMask.BUTTON_PRESS_MASK)
+        window = WaylandUtils.create_input_overlay(
+            self._find_monitor(x, y), "onboard-menu",
+            GtkLayerShell.Layer.OVERLAY)
         window.connect("enter-notify-event", self._on_pointer_event)
         window.connect("motion-notify-event", self._on_pointer_event)
         window.connect("button-press-event", self._on_button_press)
@@ -426,13 +403,6 @@ class LayerShellMenuHost:
             if r.x <= x < r.x + r.width and r.y <= y < r.y + r.height:
                 return monitor
         return None
-
-    @staticmethod
-    def _on_draw(window, cr):
-        cr.set_source_rgba(0, 0, 0, 0)
-        cr.set_operator(cairo.OPERATOR_SOURCE)
-        cr.paint()
-        return True
 
     def _popup_at(self, x, y, event=None):
         if self._popped_up or not self._window:

@@ -28,5 +28,5 @@ KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", \
 #    Setting ID_SEAT lets 73-seat-late.rules add the seat0 tag for us;
 #    the uaccess tag triggers its builtin call which writes the ACL.
 SUBSYSTEM=="input", KERNEL=="event*", \
-    ATTRS{name}=="Onboard on-screen keyboard", \
+    ATTRS{name}=="Onboard on-screen keyboard|Onboard on-screen mouse", \
     ENV{ID_SEAT}="seat0", TAG+="uaccess"

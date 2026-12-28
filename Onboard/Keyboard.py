@@ -45,7 +45,8 @@ from Onboard.KeyCommon             import StickyBehavior
 from Onboard.KeyboardPopups        import TouchFeedback
 from Onboard.Sound                 import Sound
 from Onboard.ClickSimulator        import (ClickSimulator,
-                                           CSButtonMapper, CSFloatingSlave)
+                                           CSButtonMapper, CSFloatingSlave, \
+                                           CSWaylandOverlay)
 from Onboard.Scanner               import Scanner
 from Onboard.Timer                 import Timer, ProgressiveDelayTimer
 from Onboard.utils                 import (Modifiers, LABEL_MODIFIERS,
@@ -909,7 +910,11 @@ class Keyboard(WordSuggestions):
             view.update_touch_input_mode()
 
     def update_click_sim(self):
-        if config.is_event_source_xinput():
+        if WaylandUtils.is_wayland():
+            # The other simulators rely on X11.
+            clicksim = CSWaylandOverlay()
+
+        elif config.is_event_source_xinput():
             # XInput click simulator
             # Recommended, but requires the XInput event source.
             clicksim = CSFloatingSlave(self)

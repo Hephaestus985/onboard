@@ -13,7 +13,8 @@ phase of Wayland support adds an unstable experience on Wayland.
 
 - Move/resize issues if not on KDE or GNOME.
 - Docking to screen edge may not work correctly (in KDE and GNOME, except XWayland). 
-- Mouse actions (right/middle click) not working.
+- Mouse actions (right/middle/double/drag click) need a compositor with `wlr-layer-shell` (KDE, sway, Hyprland, ...)
+  and write access to `/dev/uinput`. They are unavailable on GNOME.
 - Text snippets may get inserted incorrectly if using multiple layouts.
   If the snippet characters do not exist the current layout, they may get inserted incorrectly.
   To avoid that, trying to insert via AT-SPI when possible, so it should work correctly in the apps that support it, such as the KDE apps using the modern Qt. 

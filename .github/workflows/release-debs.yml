@@ -1,0 +1,51 @@
+# Builds the Debian packages and publishes them as a GitHub release,
+# whenever a version tag is pushed. The tag's message becomes the notes.
+name: Release Debian packages
+
+on:
+  push:
+    tags: ["v*kde*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check that the tag matches debian/changelog
+        run: |
+          version=$(head -1 debian/changelog | sed 's/.*(\(.*\)).*/\1/')
+          test "v$version" = "$GITHUB_REF_NAME"
+
+      # The packages depend on the Python version of the release they were
+      # built on.
+      - name: Build the packages for Ubuntu 26.04
+        run: |
+          mkdir -p out/src
+          git archive HEAD | tar -x -C out/src
+          docker run --rm -v "$PWD/out:/out" -e DEBIAN_FRONTEND=noninteractive \
+            -e LANG=C.UTF-8 ubuntu:26.04 bash -euxc '
+              apt-get update
+              apt-get install -y --no-install-recommends \
+                build-essential debhelper devscripts equivs
+              cp -r /out/src /build && cd /build
+              apt-get build-dep -y ./
+              dpkg-buildpackage -us -uc -b
+              cp /*.deb /out/'
+          ls -l out
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          git tag -l --format='%(contents:body)' "$GITHUB_REF_NAME" > notes.md
+          cd out && sha256sum *.deb > SHA256SUMS && cd ..
+          gh release create "$GITHUB_REF_NAME" out/*.deb out/SHA256SUMS \
+            --verify-tag --title "Onboard ${GITHUB_REF_NAME#v}" \
+            --notes-file notes.md

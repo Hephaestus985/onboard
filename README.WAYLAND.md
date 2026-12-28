@@ -15,9 +15,10 @@ phase of Wayland support adds an unstable experience on Wayland.
 - Docking to screen edge may not work correctly (in KDE and GNOME, except XWayland). 
 - Mouse actions (right/middle/double/drag click) need a compositor with `wlr-layer-shell` (KDE, sway, Hyprland, ...)
   and write access to `/dev/uinput`. They are unavailable on GNOME.
-- Text snippets may get inserted incorrectly if using multiple layouts.
-  If the snippet characters do not exist the current layout, they may get inserted incorrectly.
-  To avoid that, trying to insert via AT-SPI when possible, so it should work correctly in the apps that support it, such as the KDE apps using the modern Qt. 
+- Characters that aren't part of the current keyboard layout, such as emoji, can't be typed with uinput.
+  On KDE they are pasted instead: Onboard puts them on the clipboard, sends Shift+Insert and restores the
+  previous text. They remain in the clipboard history. On other desktops they only work in apps that support
+  text insertion via AT-SPI, such as the KDE apps using the modern Qt.
 - Delayed layout refresh on non-KDE.
   When switching the keyboard layout (language), the Onboard keys may get refreshed after some delay,
   or after clicking on a key, or fail to refresh completely (displaying the default layout while actually typing in the current layout).

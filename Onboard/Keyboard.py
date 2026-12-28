@@ -59,6 +59,7 @@ from Onboard.WordSuggestions       import WordSuggestions
 from Onboard.canonical_equivalents import canonical_equivalents
 from Onboard.CharacterPalette      import CharacterPalettePanel
 from Onboard                       import WaylandUtils
+from Onboard.ClipboardPaste        import ClipboardPaster
 
 import Onboard.osk as osk
 
@@ -325,8 +326,14 @@ class TextChangerKeyStroke(TextChanger):
 
         self._key_synth_virtkey = KeySynthVirtkey(keyboard, vk)
         self._key_synth_atspi = KeySynthAtspi(keyboard, vk)
+        self._clipboard_paster = None
 
         self._update_key_synth()
+
+        # uinput is limited to the characters of the keyboard layout
+        if WaylandUtils.is_wayland() and WaylandUtils.is_kde_plasma() and \
+           self._key_synth is self._key_synth_virtkey:
+            self._clipboard_paster = ClipboardPaster(self._send_paste_keys)
 
     def _update_key_synth(self):
         key_synth_id = KeySynthEnum(config.keyboard.key_synth)
@@ -420,6 +427,9 @@ class TextChangerKeyStroke(TextChanger):
         # We need to manually release virtkey references or
         # Xlib runs out of client connections after a couple
         # dozen layout switches.
+        if self._clipboard_paster:
+            self._clipboard_paster.cleanup()
+            self._clipboard_paster = None
         if self._key_synth_virtkey:
             self._key_synth_virtkey.cleanup()
             self._key_synth_virtkey = None
@@ -429,12 +439,52 @@ class TextChangerKeyStroke(TextChanger):
 
         TextChanger.cleanup(self)
 
+    def _can_type(self, text):
+        """ Are all characters part of the current keyboard layout? """
+        for ch in text.replace("\\n", "\n"):
+            if ch not in "\b\n" and \
+               not self.vk.keycode_from_keysym(
+                   self.vk.keysym_from_unicode(ch))[0]:
+                return False
+        return True
+
+    def _paste(self, text):
+        """
+        Paste text that can't be typed.
+        Returns False if it has to be typed anyway.
+        """
+        if not self._clipboard_paster or not self.vk or \
+           self._can_type(text):
+            return False
+        return self._clipboard_paster.paste(text.replace("\\n", "\n"))
+
+    def _send_paste_keys(self):
+        """
+        Shift+Insert pastes in terminals too, where Ctrl+V usually doesn't.
+        """
+        if not self.vk:
+            return
+        keysym = get_keysym_from_name("insert")
+        modifiers = Modifiers.SHIFT | Modifiers.CTRL | Modifiers.ALT | \
+            Modifiers.SUPER | Modifiers.ALTGR
+        with self.keyboard.suppress_modifiers(modifiers):
+            self.lock_mod(Modifiers.SHIFT)
+            try:
+                self.press_keysym(keysym)
+                self.release_keysym(keysym)
+            finally:
+                self.unlock_mod(Modifiers.SHIFT)
+
     # KeySynth interface
     def press_unicode(self, char):
-        self._key_synth.press_unicode(char)
+        if not self._paste(char):
+            self._key_synth.press_unicode(char)
 
     def release_unicode(self, char):
-        self._key_synth.release_unicode(char)
+        # Nothing was pressed if the character isn't in the keyboard layout.
+        if not self._clipboard_paster or not self.vk or \
+           self._can_type(char):
+            self._key_synth.release_unicode(char)
 
     def press_keysym(self, keysym):
         self._key_synth.press_keysym(keysym)
@@ -469,7 +519,8 @@ class TextChangerKeyStroke(TextChanger):
 
     # Higher-level functions
     def press_key_string(self, string):
-        self._key_synth.press_key_string(string)
+        if not self._paste(string):
+            self._key_synth.press_key_string(string)
         self._notify_key_strokes(text=string)
 
     def press_keysyms(self, key_name, count=1):
@@ -487,7 +538,8 @@ class TextChangerKeyStroke(TextChanger):
         """
         Insert text at the caret position.
         """
-        self._key_synth.press_key_string(text)
+        if not self._paste(text):
+            self._key_synth.press_key_string(text)
         self._notify_key_strokes(text=text)
 
     def delete_at_caret(self):

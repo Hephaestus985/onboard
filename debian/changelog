@@ -1,3 +1,10 @@
+onboard (1.4.4-7kde4) unstable; urgency=medium
+
+  * [Features]
+  * KDE Wayland: emoji and other characters outside the keyboard layout work
+
+ -- John <jelle.bakker@friam.nl>  Mon, 28 Dec 2026 20:12:41 +0100
+
 onboard (1.4.4-7kde3) unstable; urgency=medium
 
   * [Features]
